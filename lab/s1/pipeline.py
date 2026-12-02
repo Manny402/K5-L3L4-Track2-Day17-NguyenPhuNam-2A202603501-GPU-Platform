@@ -81,24 +81,36 @@ def infer_loader():
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
+    use_cuda = device.type == "cuda"
+    if use_cuda:
+        model = model.to(memory_format=torch.channels_last)
     model.train()
+    scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
     gpu_losses = []
-    non_blocking = device.type == "cuda"
     for x, y in loader:
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
-        loss = F.cross_entropy(model(x), y)
+        if use_cuda:
+            x = x.to(device, non_blocking=True, memory_format=torch.channels_last)
+            y = y.to(device, non_blocking=True)
+        else:
+            x, y = x.to(device), y.to(device)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=use_cuda):
+            loss = F.cross_entropy(model(x), y)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         gpu_losses.append(loss.detach())
     return torch.stack(gpu_losses).cpu().tolist()
 
 
 def prepare_for_inference(model, device):
+    if device.type == "cuda":
+        return model.to(device=device, dtype=torch.float16, memory_format=torch.channels_last).eval()
     return model.to(device).eval()
 
 
 @torch.no_grad()
 def infer_step(model, x):
+    if x.is_cuda:
+        x = x.to(dtype=torch.float16, memory_format=torch.channels_last)
     return model(x)

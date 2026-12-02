@@ -20,7 +20,7 @@ from lab.common import DATA
 IMAGE_SIZE = 64
 BATCH_SIZE = 16
 INFER_BATCH = 16
-NUM_WORKERS = 0
+NUM_WORKERS = 8
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 _CACHE: dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor]] = {}
@@ -41,17 +41,6 @@ def _load_split(split: str) -> tuple[torch.Tensor, torch.Tensor]:
     return _CACHE[key]
 
 
-class ParcelImages(torch.utils.data.Dataset):
-    def __init__(self, split: str):
-        self.x, self.y = _load_split(split)
-
-    def __len__(self):
-        return len(self.y)
-
-    def __getitem__(self, idx):
-        return self.x[idx], self.y[idx]
-
-
 def build_model() -> torch.nn.Module:
     return torchvision.models.resnet18(num_classes=10)
 
@@ -61,23 +50,15 @@ def make_optimizer(model):
 
 
 def train_loader():
-    ds = ParcelImages("train")
-    sampler = torch.utils.data.BatchSampler(
-        torch.utils.data.RandomSampler(ds), batch_size=BATCH_SIZE, drop_last=False
-    )
-    return torch.utils.data.DataLoader(
-        ds, batch_size=None, sampler=sampler, num_workers=NUM_WORKERS
-    )
+    x, y = _load_split("train")
+    ds = torch.utils.data.TensorDataset(x, y)
+    return torch.utils.data.DataLoader(ds, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS)
 
 
 def infer_loader():
-    ds = ParcelImages("test")
-    sampler = torch.utils.data.BatchSampler(
-        torch.utils.data.SequentialSampler(ds), batch_size=INFER_BATCH, drop_last=False
-    )
-    return torch.utils.data.DataLoader(
-        ds, batch_size=None, sampler=sampler, num_workers=NUM_WORKERS
-    )
+    x, y = _load_split("test")
+    ds = torch.utils.data.TensorDataset(x, y)
+    return torch.utils.data.DataLoader(ds, batch_size=INFER_BATCH, shuffle=False, num_workers=NUM_WORKERS)
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:

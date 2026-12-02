@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-preprocess
+  namespace: logix-sorting
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ingest-preprocess
+  template:
+    metadata:
+      labels:
+        app: ingest-preprocess
+    spec:
+      containers:
+        - name: ingest
+          image: registry.logix-vn.internal/sorting/ingest-preprocess:v1.4.0
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+            limits:
+              cpu: "4"
+              memory: "4Gi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: routing-dispatcher
+  namespace: logix-sorting
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: routing-dispatcher
+  template:
+    metadata:
+      labels:
+        app: routing-dispatcher
+    spec:
+      containers:
+        - name: dispatcher
+          image: registry.logix-vn.internal/sorting/routing-dispatcher:v1.4.0
+          env:
+            - name: ASYNC_CONCURRENCY_LIMIT
+              value: "64"
+          resources:
+            requests:
+              cpu: "1"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 3
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vision-classifier-pdb
+  namespace: logix-sorting
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: vision-classifier
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: logix-sorting-gpu-quota
+  namespace: logix-sorting
+spec:
+  hard:
+    requests.nvidia.com/gpu: 6
+    limits.nvidia.com/gpu: 6

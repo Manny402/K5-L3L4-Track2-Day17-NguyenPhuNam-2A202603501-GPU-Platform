@@ -1,0 +1,70 @@
+# Section 3 · LogiX-VN 100x Parcel Sorting Platform Design
+app:
+  name: "LogiX-VN Parcel Vision Classifier (100x)"
+  one_line: "Real-time parcel image classification service across 100 sorting lanes at 12 regional hubs for conveyor routing."
+load:
+  peak_rps: 600.0
+  peak_to_avg: 3.0
+  slo_p95_ms: 150
+  assumption_why: "1 lane peaks at 6 parcels/s (avg 2 parcels/s). Scaling 100x to 100 lanes across 12 hubs yields 600 req/s peak (flash-sale window 19:00-22:00) and 200 req/s daily average (17.28M parcels/day). Physical conveyor diverter sits ~250 ms downstream of camera, leaving 150 ms end-to-end software p95 SLO."
+tiers:
+  - name: "ingest-preprocess"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 150.0
+    target_util: 0.7
+    replicas_peak: 6
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 9.0
+    cold_start_s: 3.0
+    scale_signal: "cpu"
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: "vision-classifier"
+    kind: "Deployment"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 250.0
+    target_util: 0.7
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.035
+    in_flight: 21.0
+    cold_start_s: 18.0
+    scale_signal: "queue_depth"
+    gpu: {type: NVIDIA-T4, per_replica: 1, sharing: dedicated}
+  - name: "routing-dispatcher"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 250.0
+    target_util: 0.7
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.065
+    in_flight: 39.0
+    cold_start_s: 2.0
+    scale_signal: "concurrency"
+    gpu: {type: none, per_replica: 0, sharing: none}
+evidence:
+  from_s1: {X_gpu_img_s: 17995.986391148293, T_cold_s: 0.24463844499996412}
+  from_s2: {queue_policy_p95_wait_s: 2, cpu_policy_p95_wait_s: 213}
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 48.0
+  gpu_hours_per_day_peak: 96.0
+  usd_per_1k_requests: 0.0017
+failure_modes:
+  - what: "Camera blur or low-light condensation drops ResNet-18 top-1 confidence below 0.65 and triggers misclassification."
+    detect: "Prometheus metric parcel_low_confidence_ratio > 0.05 over 1m window or rolling class entropy drift > 2 sigma."
+    respond: "Route low-confidence parcels automatically to manual inspection spur, flag lane camera lens cleaning alert, and fallback to barcode/weight metadata routing."
+  - what: "Sudden 3x flash-sale burst arrives faster than 18s GPU pod cold start (400 extra rps x 18s = 7,200 queued frames)."
+    detect: "KEDA metric parcel_inference_queue_depth > 500 or estimated_queue_wait_ms > 60ms."
+    respond: "Trigger immediate KEDA scale-up using ready+starting headroom tracking, enable adaptive micro-batching up to batch=64 to trade +12ms latency for 2x GPU throughput, and drop non-critical debug frame archival."
+  - what: "Downstream WMS database or PLC socket latency spikes from 65ms to >400ms, saturating routing-dispatcher connections."
+    detect: "Metric routing_plc_p95_latency_ms > 150ms or async_inflight_sockets > 80% semaphore limit."
+    respond: "Trip circuit breaker on non-critical WMS audit sync, write classification decision locally to Redis/JetStream outbox, and return fast local diverter pulse within 20ms."
+  - what: "Mega-hub HCM accounts for ~45% of national evening volume, creating hot-key queue lag if partitioned by hub ID."
+    detect: "Per-partition consumer lag skew ratio > 1.5x across Kafka/JetStream consumers."
+    respond: "Partition inference queue by full unique parcel_id using blake2b consistent hashing (verified imbalance 1.03x in S2) instead of hub prefix."
